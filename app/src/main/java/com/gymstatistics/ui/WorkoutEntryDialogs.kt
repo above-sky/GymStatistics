@@ -26,9 +26,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -37,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -70,8 +74,9 @@ import com.gymstatistics.data.PlannedExercise
 import com.gymstatistics.data.SessionRecord
 import com.gymstatistics.data.buildActions
 import com.gymstatistics.data.completedPlanExerciseIds
+import com.gymstatistics.data.effectivePlanDay
+import com.gymstatistics.data.exerciseRecordForPlan
 import com.gymstatistics.data.latestExerciseForName
-import com.gymstatistics.data.planDayIndex
 import kotlinx.serialization.builtins.ListSerializer
 import org.json.JSONObject
 import java.time.LocalDate
@@ -123,7 +128,9 @@ internal fun WorkoutEntryDialog(
     defaultDate: LocalDate,
     initial: ExerciseRecord? = null,
     editingExerciseId: String? = null,
+    completingPlannedExercise: PlannedExercise? = null,
     showDateShortcut: Boolean = false,
+    showPlannedQuickBar: Boolean = false,
     onSaved: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -133,6 +140,29 @@ internal fun WorkoutEntryDialog(
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
     var pendingAssociation by remember { mutableStateOf<Pair<ExerciseRecord, String>?>(null) }
+    var selectedPlanned by remember(completingPlannedExercise) { mutableStateOf(completingPlannedExercise) }
+    val activePlanDay = remember(workoutData.trainingPlan, recordDate) {
+        effectivePlanDay(workoutData.trainingPlan, recordDate)
+    }
+    val pendingPlannedExercises = remember(showPlannedQuickBar, editingExerciseId, activePlanDay, workoutData.sessions, recordDate) {
+        if (!showPlannedQuickBar || editingExerciseId != null || activePlanDay == null || activePlanDay.restDay) {
+            emptyList()
+        } else {
+            val completedIds = completedPlanExerciseIds(workoutData.sessions.firstOrNull { it.date == recordDate.toString() })
+            activePlanDay.exercises.filterNot { it.id in completedIds }
+        }
+    }
+    val initial = remember(initial, selectedPlanned) {
+        initial ?: selectedPlanned?.let { exerciseRecordForPlan(it, UUID.randomUUID().toString()) }
+    }
+    val canSyncToPlan = remember(activePlanDay, selectedPlanned, editingExerciseId, initial?.plannedExerciseId) {
+        when {
+            selectedPlanned != null -> activePlanDay?.exercises?.any { it.id == selectedPlanned!!.id } == true
+            editingExerciseId != null && initial?.plannedExerciseId != null ->
+                activePlanDay?.exercises?.any { it.id == initial.plannedExerciseId } == true
+            else -> false
+        }
+    }
     fun finishSaved(exercise: ExerciseRecord) {
         onSaved(exercise.name)
         onDismiss()
@@ -160,17 +190,44 @@ internal fun WorkoutEntryDialog(
         initialNote = initial?.note ?: "",
         defaultUnit = viewModel.lastWorkoutUnit,
         isEditing = editingExerciseId != null,
+        titleOverride = if (selectedPlanned != null && editingExerciseId == null) "记录计划动作" else null,
+        showSyncToPlan = canSyncToPlan,
+        pendingPlanned = pendingPlannedExercises,
+        selectedPlannedId = selectedPlanned?.id,
+        onSelectPlannedForEdit = { planned ->
+            selectedPlanned = if (selectedPlanned?.id == planned.id) null else planned
+        },
+        onQuickCompletePlanned = { planned ->
+            if (!saving) {
+                viewModel.completePlannedExercise(recordDate.toString(), planned.id)
+                finishSaved(exerciseRecordForPlan(planned, planned.id))
+            }
+        },
         sessions = workoutData.sessions,
         confirmEnabled = loaded && !saving,
         saveError = saveError,
-        onRecordToday = if (showDateShortcut) ({ recordDate = LocalDate.now() }) else null,
+        onRecordToday = if (showDateShortcut) ({ recordDate = LocalDate.now(); selectedPlanned = null }) else null,
         onDismiss = { if (!saving) onDismiss() },
-        onConfirm = { date, note, exercise ->
+        onConfirm = { date, note, exercise, syncToPlan ->
             if (editingExerciseId != null) {
-                viewModel.updateExercise(date, editingExerciseId, exercise, note)
+                viewModel.updateExercise(date, editingExerciseId, exercise, note, syncToPlan = syncToPlan)
                 onDismiss()
+            } else if (selectedPlanned != null && !saving) {
+                val targetPlan = selectedPlanned!!
+                saving = true
+                saveError = null
+                viewModel.completePlannedExerciseWithRecord(
+                    date = date,
+                    plannedExerciseId = targetPlan.id,
+                    record = exercise.copy(plannedExerciseId = targetPlan.id),
+                    syncToPlan = syncToPlan,
+                ) { error ->
+                    saving = false
+                    if (error != null) saveError = error.message ?: "保存失败，请重试"
+                    else finishSaved(exercise)
+                }
             } else if (!saving) {
-                val planDay = workoutData.trainingPlan?.days?.firstOrNull { it.weekday == planDayIndex(recordDate) }
+                val planDay = effectivePlanDay(workoutData.trainingPlan, recordDate)
                 val completed = completedPlanExerciseIds(workoutData.sessions.firstOrNull { it.date == date })
                 val matchingPlan = planDay?.exercises?.firstOrNull {
                     it.name == exercise.name && it.id !in completed && exercise.plannedExerciseId == null
@@ -196,17 +253,24 @@ private fun AddSessionDialog(
     initialNote: String,
     defaultUnit: String,
     isEditing: Boolean,
+    titleOverride: String? = null,
+    showSyncToPlan: Boolean = false,
+    pendingPlanned: List<PlannedExercise> = emptyList(),
+    selectedPlannedId: String? = null,
+    onSelectPlannedForEdit: (PlannedExercise) -> Unit = {},
+    onQuickCompletePlanned: (PlannedExercise) -> Unit = {},
     sessions: List<SessionRecord>,
     confirmEnabled: Boolean,
     saveError: String?,
     onRecordToday: (() -> Unit)?,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, ExerciseRecord) -> Unit,
+    onConfirm: (String, String, ExerciseRecord, Boolean) -> Unit,
 ) {
-    var note by remember(initialNote) { mutableStateOf(initialNote) }
+    var note by remember(initial?.id, initialNote) { mutableStateOf(initialNote) }
     var showMuscleDemo by remember { mutableStateOf(false) }
+    var syncToPlan by remember(initial?.id, showSyncToPlan) { mutableStateOf(false) }
     var exercise by remember(initial?.id, defaultUnit) { mutableStateOf(ExerciseDraft(initial, defaultUnit)) }
-    val actionNames = if (isEditing) emptyList() else remember(sessions) { buildActions(sessions).map { it.name } }
+    val actionNames = if (isEditing || titleOverride != null) emptyList() else remember(sessions) { buildActions(sessions).map { it.name } }
     val fieldColors = gymInputFieldColors()
 
     ModalBottomSheet(
@@ -225,7 +289,7 @@ private fun AddSessionDialog(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (isEditing) "编辑动作" else "记录训练",
+                        titleOverride ?: if (isEditing) "编辑动作" else "记录训练",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -255,6 +319,65 @@ private fun AddSessionDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 12.dp),
             ) {
+                if (pendingPlanned.isNotEmpty()) {
+                    Text(
+                        "今日待完成计划（剩余 ${pendingPlanned.size} 项，点右侧直接打卡或点卡片微调）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 12.dp),
+                    ) {
+                        pendingPlanned.forEach { planned ->
+                            val selected = planned.id == selectedPlannedId
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.clickable { onSelectPlannedForEdit(planned) },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 12.dp, top = 6.dp, end = 4.dp, bottom = 6.dp),
+                                ) {
+                                    Column {
+                                        Text(
+                                            planned.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        val summary = exerciseLine(planned)
+                                        if (summary.isNotBlank()) {
+                                            Text(
+                                                summary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    IconButton(
+                                        onClick = { onQuickCompletePlanned(planned) },
+                                        enabled = confirmEnabled,
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.CheckCircle,
+                                            contentDescription = "一键完成计划动作",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 ExerciseEditor(
                     draft = exercise,
                     actionNames = actionNames,
@@ -278,6 +401,26 @@ private fun AddSessionDialog(
                     label = { Text("备注(可选)") },
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (showSyncToPlan) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { syncToPlan = !syncToPlan }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Checkbox(checked = syncToPlan, onCheckedChange = { syncToPlan = it })
+                        Column(Modifier.weight(1f)) {
+                            Text("同步更新到周计划", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "保存当次记录的同时更新该计划动作的默认数值",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 if (saveError != null) {
                     Text(saveError, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
                 }
@@ -294,8 +437,9 @@ private fun AddSessionDialog(
                         count = exercise.count.trim().toIntOrNull(),
                         sets = exercise.sets.trim().toIntOrNull(),
                         muscles = exercise.muscles,
+                        plannedExerciseId = initial?.plannedExerciseId,
                     )
-                    onConfirm(defaultDate.toString(), note, rec)
+                    onConfirm(defaultDate.toString(), note, rec, syncToPlan)
                 },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

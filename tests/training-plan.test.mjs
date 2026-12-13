@@ -17,6 +17,7 @@ const gymAppSource = [
   read("app/src/main/java/com/gymstatistics/ui/HistoryScreen.kt"),
 ].join("\n");
 const workoutPrefsSource = read("app/src/main/java/com/gymstatistics/data/WorkoutPreferences.kt");
+const workoutRecordActivitySource = read("app/src/main/java/com/gymstatistics/WorkoutRecordActivity.kt");
 const viewModelSource = read("app/src/main/java/com/gymstatistics/GymViewModel.kt");
 const serverSource = read("app/src/main/java/com/gymstatistics/server/LanSyncServer.kt");
 const backupCodecSource = read("app/src/main/java/com/gymstatistics/data/BackupCodec.kt");
@@ -167,8 +168,56 @@ test("LAN sync includes plan data and keeps date imports session-scoped", () => 
   assert.match(viewModelSource, /mode is ImportMode\.ALL && trainingPlan != null/);
 });
 
+test("plan mode supports adjust-before-complete, sync to plan, extra records, rest day, swap and clear", () => {
+  assert.match(planSource, /fun unplannedExercisesForDay\(/);
+  assert.match(planSource, /fun syncPlannedExerciseFromRecord\(/);
+  assert.match(planSource, /fun swapPlanDays\(/);
+  assert.match(planSource, /fun clearPlanDay\(/);
+
+  assert.match(viewModelSource, /fun completePlannedExerciseWithRecord\(/);
+  assert.match(viewModelSource, /fun swapTrainingPlanDays\(/);
+  assert.match(viewModelSource, /fun clearTrainingPlanDay\(/);
+  assert.match(viewModelSource, /syncToPlan: Boolean = false/);
+
+  assert.match(workoutEntryDialogsFile, /completingPlannedExercise: PlannedExercise\? = null/);
+  assert.match(workoutEntryDialogsFile, /同步更新到周计划/);
+  assert.match(homeDayUiFile, /今天是休息日/);
+  assert.match(homeDayUiFile, /按保留的计划临时开练/);
+  assert.match(homeDayUiFile, /计划外记录/);
+  assert.match(homeDayUiFile, /onCompletePlanWithEdit/);
+
+  assert.match(trainingPlanUiFile, /planDayIndex\(LocalDate\.now\(\)\)/);
+  assert.match(trainingPlanUiFile, /互换到…/);
+  assert.match(trainingPlanUiFile, /清空当天/);
+  assert.match(trainingPlanUiFile, /private fun SwapPlanDayDialog\(/);
+});
+
+test("plan mode supports per-date override, overlay quick bar, day themes, last record, and fatigue reference", () => {
+  assert.match(planSource, /val dayOverrides: Map<String, Int> = emptyMap\(\)/);
+  assert.match(planSource, /val title: String = ""/);
+  assert.match(planSource, /fun effectivePlanDay\(/);
+  assert.match(planSource, /fun setPlanDayOverride\(/);
+  assert.match(planSource, /fun setPlanDayTitle\(/);
+  assert.match(planSource, /fun latestExerciseBeforeDate\(/);
+  assert.match(planSource, /fun plannedExerciseFatigueMuscles\(/);
+
+  assert.match(viewModelSource, /fun setPlanDayOverride\(/);
+  assert.match(viewModelSource, /fun setPlanDayTitle\(/);
+  assert.match(homeDayUiFile, /private fun PlanDayOverrideDialog\(/);
+  assert.match(homeDayUiFile, /切换计划日/);
+  assert.match(homeDayUiFile, /上次：/);
+  assert.match(homeDayUiFile, /疲劳提醒：/);
+
+  assert.match(workoutEntryDialogsFile, /showPlannedQuickBar: Boolean = false/);
+  assert.match(workoutEntryDialogsFile, /今日待完成计划/);
+  assert.match(workoutRecordActivitySource, /showPlannedQuickBar = model\.workoutMode == WorkoutMode\.PLAN/);
+
+  assert.match(trainingPlanUiFile, /private fun PlanDayTitleDialog\(/);
+  assert.match(trainingPlanUiFile, /设置主题/);
+});
+
 test("release metadata and README are bumped for the current release", () => {
-  assert.match(buildSource, /versionCode = 93/);
-  assert.match(buildSource, /versionName = "1\.6\.6"/);
-  assert.match(readmeSource, /GymStatistics 1\.6\.6\.apk/);
+  assert.match(buildSource, /versionCode = 94/);
+  assert.match(buildSource, /versionName = "1\.6\.7"/);
+  assert.match(readmeSource, /GymStatistics 1\.6\.7\.apk/);
 });

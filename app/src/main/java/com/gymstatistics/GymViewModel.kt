@@ -34,8 +34,11 @@ import com.gymstatistics.data.WorkoutMode
 import com.gymstatistics.data.WorkoutPreferencesRepository
 import com.gymstatistics.data.WorkoutRepository
 import com.gymstatistics.data.buildWorkoutsCsv
+import com.gymstatistics.data.clearPlanDay
 import com.gymstatistics.data.completedPlanExerciseIds
 import com.gymstatistics.data.countDuplicateFoodAnalyses
+import com.gymstatistics.data.effectivePlanDay
+import com.gymstatistics.data.effectivePlanWeekday
 import com.gymstatistics.data.encodeBackupJson
 import com.gymstatistics.data.exerciseRecordForPlan
 import com.gymstatistics.data.importBodyData
@@ -48,6 +51,10 @@ import com.gymstatistics.data.planDayIndex
 import com.gymstatistics.data.rebaseWorkoutChanges
 import com.gymstatistics.data.reorderManualExercises
 import com.gymstatistics.data.saveBodyDay
+import com.gymstatistics.data.setPlanDayOverride as applyPlanDayOverride
+import com.gymstatistics.data.setPlanDayTitle as applyPlanDayTitle
+import com.gymstatistics.data.swapPlanDays
+import com.gymstatistics.data.syncPlannedExerciseFromRecord
 import com.gymstatistics.server.LanSyncServer
 import com.gymstatistics.server.generateSyncToken
 import kotlinx.coroutines.CancellationException
@@ -361,15 +368,57 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
         message = "已复制${names[sourceWeekday]}计划到$targetText"
     }
 
+    fun swapTrainingPlanDays(firstWeekday: Int, secondWeekday: Int) {
+        if (firstWeekday !in 1..7 || secondWeekday !in 1..7 || firstWeekday == secondWeekday) return
+        val plan = workoutData.trainingPlan ?: TrainingPlan()
+        val updated = swapPlanDays(plan, firstWeekday, secondWeekday)
+        saveTrainingPlan(updated)
+        val names = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        message = "已互换${names[firstWeekday]}与${names[secondWeekday]}的计划"
+    }
+
+    fun clearTrainingPlanDay(weekday: Int) {
+        if (weekday !in 1..7) return
+        val plan = workoutData.trainingPlan ?: return
+        val updated = clearPlanDay(plan, weekday)
+        saveTrainingPlan(updated)
+        val names = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        message = "已清空${names[weekday]}的计划动作"
+    }
+
     fun setPlanRestDay(weekday: Int, restDay: Boolean) {
         val plan = workoutData.trainingPlan ?: TrainingPlan()
         saveTrainingPlan(plan.copy(days = plan.days.map { if (it.weekday == weekday) it.copy(restDay = restDay) else it }))
     }
 
+    fun setPlanDayTitle(weekday: Int, title: String) {
+        if (weekday !in 1..7) return
+        val plan = workoutData.trainingPlan ?: TrainingPlan()
+        val updated = applyPlanDayTitle(plan, weekday, title)
+        saveTrainingPlan(updated)
+        val names = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        val clean = title.trim()
+        message = if (clean.isEmpty()) "已清除${names[weekday]}主题" else "已设置${names[weekday]}主题：$clean"
+    }
+
+    fun setPlanDayOverride(date: String, targetWeekday: Int?) {
+        val parsedDate = runCatching { java.time.LocalDate.parse(date) }.getOrNull() ?: return
+        val plan = workoutData.trainingPlan ?: TrainingPlan()
+        val updated = applyPlanDayOverride(plan, parsedDate, targetWeekday)
+        saveTrainingPlan(updated)
+        val names = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        val effective = effectivePlanWeekday(updated, parsedDate)
+        message = if (effective == planDayIndex(parsedDate)) {
+            "已恢复当天默认计划"
+        } else {
+            "已将当天临时切换为${names[effective]}计划"
+        }
+    }
+
     fun completePlannedExercise(date: String, plannedExerciseId: String) {
         val parsedDate = runCatching { java.time.LocalDate.parse(date) }.getOrNull() ?: return
         val plan = workoutData.trainingPlan ?: return
-        val day = plan.days.firstOrNull { it.weekday == planDayIndex(parsedDate) } ?: return
+        val day = effectivePlanDay(plan, parsedDate) ?: return
         val planned = day.exercises.firstOrNull { it.id == plannedExerciseId } ?: return
         val existing = workoutData.sessions.firstOrNull { it.date == date }
         if (plannedExerciseId in completedPlanExerciseIds(existing)) {
@@ -384,6 +433,80 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
         }
         persist(workoutData.copy(sessions = sessions))
         message = "已记录计划动作 ${planned.name}"
+    }
+
+    fun completePlannedExerciseWithRecord(
+        date: String,
+        plannedExerciseId: String,
+        record: ExerciseRecord,
+        syncToPlan: Boolean = false,
+        completed: (Exception?) -> Unit = {},
+    ) {
+        val trimmedName = record.name.trim()
+        if (trimmedName.isEmpty()) {
+            val err = IllegalArgumentException("请填写动作名称")
+            message = err.message
+            completed(err)
+            return
+        }
+        val parsedDate = runCatching { java.time.LocalDate.parse(date) }.getOrNull()
+        val existing = workoutData.sessions.firstOrNull { it.date == date }
+        if (plannedExerciseId in completedPlanExerciseIds(existing)) {
+            message = "该计划动作已记录"
+            completed(null)
+            return
+        }
+        val linkedRecord = record.copy(
+            id = record.id.ifBlank { UUID.randomUUID().toString() },
+            name = trimmedName,
+            unit = record.unit.trim(),
+            note = record.note.trim(),
+            plannedExerciseId = plannedExerciseId,
+        )
+        rememberWorkoutUnit(linkedRecord.unit)
+        enqueueWrite(
+            change = { current ->
+                val currentSession = current.sessions.firstOrNull { it.date == date }
+                if (plannedExerciseId in completedPlanExerciseIds(currentSession)) {
+                    current
+                } else {
+                    val withRecord = if (currentSession == null) {
+                        current.sessions + SessionRecord(UUID.randomUUID().toString(), date, exercises = listOf(linkedRecord))
+                    } else {
+                        current.sessions.map {
+                            if (it.id == currentSession.id) it.copy(exercises = it.exercises + linkedRecord) else it
+                        }
+                    }
+                    val syncedMuscles = withRecord.map { day ->
+                        day.copy(exercises = day.exercises.map { ex ->
+                            if (ex.name == linkedRecord.name && linkedRecord.muscles.isNotEmpty()) {
+                                ex.copy(muscles = linkedRecord.muscles)
+                            } else ex
+                        })
+                    }
+                    val weekday = parsedDate?.let { effectivePlanWeekday(current.trainingPlan, it) }
+                    val updatedPlan = if (syncToPlan && weekday != null && current.trainingPlan != null) {
+                        syncPlannedExerciseFromRecord(current.trainingPlan, weekday, plannedExerciseId, linkedRecord)
+                    } else {
+                        current.trainingPlan
+                    }
+                    current.copy(sessions = syncedMuscles, trainingPlan = updatedPlan)
+                }
+            },
+            optimistic = true,
+            completed = { error ->
+                if (error == null) {
+                    message = if (syncToPlan) {
+                        "已记录 ${linkedRecord.name} 并同步到周计划"
+                    } else {
+                        "已记录计划动作 ${linkedRecord.name}"
+                    }
+                } else {
+                    message = error.message ?: "保存失败"
+                }
+                completed(error)
+            },
+        )
     }
 
     fun cancelPlannedExercise(date: String, plannedExerciseId: String) {
@@ -416,13 +539,24 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Update a single action; its muscle selection applies to every same-name action. */
-    fun updateExercise(date: String, exerciseId: String, updated: ExerciseRecord, note: String) {
+    fun updateExercise(
+        date: String,
+        exerciseId: String,
+        updated: ExerciseRecord,
+        note: String,
+        syncToPlan: Boolean = false,
+    ) {
         val current = workoutData
         val session = current.sessions.find { it.date == date } ?: return
+        var linkedPlanId: String? = null
+        var editedRecord: ExerciseRecord? = null
         val newExercises = session.exercises.map {
             if (it.id == exerciseId) {
                 val edited = updated.copy(id = exerciseId, note = note.trim())
-                edited.copy(plannedExerciseId = updated.plannedExerciseId ?: it.plannedExerciseId)
+                val resolved = edited.copy(plannedExerciseId = updated.plannedExerciseId ?: it.plannedExerciseId)
+                linkedPlanId = resolved.plannedExerciseId
+                editedRecord = resolved
+                resolved
             } else it
         }
         val newSession = session.copy(exercises = newExercises)
@@ -432,9 +566,19 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
                 if (exercise.name == updated.name) exercise.copy(muscles = updated.muscles) else exercise
             })
         }
+        val weekday = runCatching { java.time.LocalDate.parse(date) }.getOrNull()?.let { effectivePlanWeekday(current.trainingPlan, it) }
+        val updatedPlan = if (syncToPlan && weekday != null && linkedPlanId != null && editedRecord != null && current.trainingPlan != null) {
+            syncPlannedExerciseFromRecord(current.trainingPlan, weekday, linkedPlanId!!, editedRecord!!)
+        } else {
+            current.trainingPlan
+        }
         rememberWorkoutUnit(updated.unit)
-        persist(current.copy(sessions = newSessions))
-        message = "已更新 ${updated.name}"
+        persist(current.copy(sessions = newSessions, trainingPlan = updatedPlan))
+        message = if (syncToPlan && updatedPlan != current.trainingPlan) {
+            "已更新 ${updated.name} 并同步到周计划"
+        } else {
+            "已更新 ${updated.name}"
+        }
     }
 
     /** Update muscle groups for every occurrence of an action with the same name. */

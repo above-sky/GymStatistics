@@ -274,6 +274,9 @@ class HistoryStatisticsNavigationTest {
 
     @Test fun historyPlanSelectionRequiresConfirmationAndKeepsItsData() {
         compose.onNodeWithText("计划").performClick()
+        if (LocalDate.now().dayOfWeek.value != 1) {
+            compose.onNodeWithText("周一").performScrollTo().performClick()
+        }
         compose.onNodeWithText("从历史动作选择").performScrollTo().performClick()
         compose.onNodeWithText("搜索动作或肌群").performTextReplacement("测试Z深蹲")
         compose.onNode(hasText("测试Z深蹲") and !hasSetTextAction()).performClick()
@@ -313,6 +316,9 @@ class HistoryStatisticsNavigationTest {
 
     @Test fun muscleMapCancelDiscardsAndDoneKeepsPlanDraftFields() {
         compose.onNodeWithText("计划").performClick()
+        if (LocalDate.now().dayOfWeek.value != 1) {
+            compose.onNodeWithText("周一").performScrollTo().performClick()
+        }
         compose.onNodeWithText("添加动作").performScrollTo().performClick()
         compose.onNodeWithText("动作名称").performTextReplacement("图选测试")
         compose.onNodeWithText("数据").performTextReplacement("25")

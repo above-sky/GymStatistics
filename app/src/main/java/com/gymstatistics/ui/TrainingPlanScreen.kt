@@ -49,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -88,6 +89,9 @@ import com.gymstatistics.data.TrainingPlan
 import com.gymstatistics.data.TrainingPlanDay
 import com.gymstatistics.data.buildActions
 import com.gymstatistics.data.latestExerciseForName
+import com.gymstatistics.data.planDayIndex
+import com.gymstatistics.data.planDayMuscleSummary
+import java.time.LocalDate
 import java.util.UUID
 
 internal fun planWeekdayLabel(weekday: Int): String =
@@ -98,10 +102,14 @@ internal fun planWeekdayLabel(weekday: Int): String =
 internal fun TrainingPlanPage(viewModel: GymViewModel, onBack: () -> Unit) {
     val workoutData = viewModel.workoutData
     val plan = workoutData.trainingPlan ?: TrainingPlan()
+    val todayWeekday = remember { planDayIndex(LocalDate.now()) }
     var editing by remember { mutableStateOf<Pair<Int, PlannedExercise?>?>(null) }
     var historyPickerDay by remember { mutableStateOf<Int?>(null) }
     var copyingFromDay by remember { mutableStateOf<Int?>(null) }
-    var expandedWeekday by rememberSaveable { mutableStateOf(1) }
+    var swappingFromDay by remember { mutableStateOf<Int?>(null) }
+    var editingTitleDay by remember { mutableStateOf<TrainingPlanDay?>(null) }
+    var confirmClearDay by remember { mutableStateOf<TrainingPlanDay?>(null) }
+    var expandedWeekday by rememberSaveable { mutableStateOf(todayWeekday) }
     var editingExisting by remember { mutableStateOf(false) }
 
     BackHandler { onBack() }
@@ -133,15 +141,19 @@ internal fun TrainingPlanPage(viewModel: GymViewModel, onBack: () -> Unit) {
                 val day = plan.days.firstOrNull { it.weekday == weekday } ?: TrainingPlanDay(weekday)
                 PlanDayEditor(
                     day = day,
+                    isToday = weekday == todayWeekday,
                     expanded = expandedWeekday == weekday,
                     onToggle = { expandedWeekday = if (expandedWeekday == weekday) 0 else weekday },
                     onRestDayChange = { viewModel.setPlanRestDay(weekday, it) },
+                    onEditTitle = { editingTitleDay = day },
                     onAdd = { editingExisting = false; editing = weekday to null },
                     onAddFromHistory = { historyPickerDay = weekday },
                     onEdit = { editingExisting = true; editing = weekday to it },
                     onDelete = { viewModel.deletePlannedExercise(weekday, it) },
                     onMove = { id, direction -> viewModel.reorderPlannedExercises(weekday, id, direction) },
                     onOpenCopyDialog = { copyingFromDay = weekday },
+                    onOpenSwapDialog = { swappingFromDay = weekday },
+                    onRequestClearDay = { confirmClearDay = day },
                 )
             }
             item { Spacer(Modifier.height(16.dp)) }
@@ -185,38 +197,127 @@ internal fun TrainingPlanPage(viewModel: GymViewModel, onBack: () -> Unit) {
             },
         )
     }
+
+    swappingFromDay?.let { sourceWeekday ->
+        SwapPlanDayDialog(
+            sourceWeekday = sourceWeekday,
+            days = plan.days,
+            onDismiss = { swappingFromDay = null },
+            onConfirm = { targetWeekday ->
+                viewModel.swapTrainingPlanDays(sourceWeekday, targetWeekday)
+                swappingFromDay = null
+            },
+        )
+    }
+
+    editingTitleDay?.let { targetDay ->
+        PlanDayTitleDialog(
+            day = targetDay,
+            onDismiss = { editingTitleDay = null },
+            onConfirm = { title ->
+                viewModel.setPlanDayTitle(targetDay.weekday, title)
+                editingTitleDay = null
+            },
+        )
+    }
+
+    confirmClearDay?.let { dayToClear ->
+        AlertDialog(
+            onDismissRequest = { confirmClearDay = null },
+            title = { Text("清空${planWeekdayLabel(dayToClear.weekday)}计划") },
+            text = { Text("确定清空${planWeekdayLabel(dayToClear.weekday)}的全部 ${dayToClear.exercises.size} 个计划动作吗？已记录的历史训练不会受影响。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearTrainingPlanDay(dayToClear.weekday)
+                        confirmClearDay = null
+                    },
+                ) {
+                    Text("确认清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearDay = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
 private fun PlanDayEditor(
     day: TrainingPlanDay,
+    isToday: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
     onRestDayChange: (Boolean) -> Unit,
+    onEditTitle: () -> Unit,
     onAdd: () -> Unit,
     onAddFromHistory: () -> Unit,
     onEdit: (PlannedExercise) -> Unit,
     onDelete: (String) -> Unit,
     onMove: (String, Int) -> Unit,
     onOpenCopyDialog: () -> Unit,
+    onOpenSwapDialog: () -> Unit,
+    onRequestClearDay: () -> Unit,
 ) {
+    val muscleSummary = remember(day.exercises) { planDayMuscleSummary(day) }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = RoundedCornerShape(12.dp), color = if (expanded) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
                 Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Text(weekdayLabels[day.weekday - 1], fontWeight = FontWeight.SemiBold) }
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                Text(planWeekdayLabel(day.weekday), fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(planWeekdayLabel(day.weekday), fontWeight = FontWeight.SemiBold)
+                    if (isToday) {
+                        Text(
+                            "今天",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (day.title.isNotBlank()) {
+                        Text(
+                            day.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                val baseSubtitle = if (day.restDay) "休息日" else "${day.exercises.size} 个动作，${day.exercises.sumOf { (it.sets ?: 1).toLong() }} 组"
+                val subtitle = if (!day.restDay && day.title.isBlank() && muscleSummary.isNotBlank()) {
+                    "$baseSubtitle，$muscleSummary"
+                } else {
+                    baseSubtitle
+                }
                 Text(
-                    if (day.restDay) "休息日" else "${day.exercises.size} 个动作，${day.exercises.sumOf { (it.sets ?: 1).toLong() }} 组",
+                    subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, if (expanded) "收起当天计划" else "展开当天计划")
         }
         AnimatedVisibility(expanded, enter = expandVertically(), exit = shrinkVertically()) {
             Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (day.title.isNotBlank()) "训练主题：${day.title}" else "训练主题：未设置",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onEditTitle) {
+                        Text(if (day.title.isNotBlank()) "修改主题" else "设置主题")
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (day.restDay) "动作保留，休息日不执行" else "按下方顺序安排训练",
@@ -258,7 +359,19 @@ private fun PlanDayEditor(
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     ) { Text("从历史动作选择", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (day.exercises.isNotEmpty()) {
+                        TextButton(onClick = onRequestClearDay) {
+                            Text("清空当天", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onOpenSwapDialog) {
+                        Text("互换到…")
+                    }
                     TextButton(onClick = onOpenCopyDialog) {
                         Text("复制到其他天…")
                     }
@@ -327,6 +440,110 @@ private fun CopyPlanDayDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun SwapPlanDayDialog(
+    sourceWeekday: Int,
+    days: List<TrainingPlanDay>,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val candidates = remember(sourceWeekday) { (1..7).filter { it != sourceWeekday } }
+    var selectedTarget by remember(sourceWeekday) { mutableStateOf<Int?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("将${planWeekdayLabel(sourceWeekday)}计划互换到") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "选择目标星期后，两天的动作列表和休息日状态将双向互换，不会丢失原有安排。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                candidates.forEach { target ->
+                    val targetDay = days.firstOrNull { it.weekday == target } ?: TrainingPlanDay(target)
+                    val selected = selectedTarget == target
+                    val statusText = when {
+                        targetDay.restDay -> "休息日"
+                        targetDay.exercises.isEmpty() -> "0 个动作"
+                        else -> "${targetDay.exercises.size} 个动作"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedTarget = target }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = { selectedTarget = target },
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(planWeekdayLabel(target), fontWeight = FontWeight.Medium)
+                            Text(statusText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selectedTarget != null,
+                onClick = { selectedTarget?.let(onConfirm) },
+            ) {
+                Text("确认互换")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+private fun PlanDayTitleDialog(
+    day: TrainingPlanDay,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var titleInput by remember(day.weekday, day.title) { mutableStateOf(day.title) }
+    val fieldColors = gymInputFieldColors()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设置${planWeekdayLabel(day.weekday)}训练主题") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "例如：胸肩三头、背部二头、腿部日；留空时将自动摘要当天主要训练肌群。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextField(
+                    value = titleInput,
+                    onValueChange = { titleInput = it },
+                    colors = fieldColors,
+                    shape = RoundedCornerShape(14.dp),
+                    label = { Text("训练主题(可选)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(titleInput) }) { Text("保存") }
+        },
+        dismissButton = {
+            Row {
+                if (day.title.isNotBlank()) {
+                    TextButton(onClick = { onConfirm("") }) { Text("清除") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
         },
     )
 }

@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.SelfImprovement
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,6 +46,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -72,10 +76,19 @@ import com.gymstatistics.data.ExerciseRecord
 import com.gymstatistics.data.PlannedExercise
 import com.gymstatistics.data.SessionRecord
 import com.gymstatistics.data.TrainingPlan
+import com.gymstatistics.data.TrainingPlanDay
 import com.gymstatistics.data.WorkoutMode
+import com.gymstatistics.data.buildActions
 import com.gymstatistics.data.completedPlanExerciseIds
 import com.gymstatistics.data.displayOrderForManualMode
+import com.gymstatistics.data.effectivePlanDay
+import com.gymstatistics.data.effectivePlanWeekday
+import com.gymstatistics.data.latestExerciseBeforeDate
+import com.gymstatistics.data.matchesPlannedExerciseValues
 import com.gymstatistics.data.planDayIndex
+import com.gymstatistics.data.planDayMuscleSummary
+import com.gymstatistics.data.plannedExerciseFatigueMuscles
+import com.gymstatistics.data.unplannedExercisesForDay
 import java.time.LocalDate
 
 @Composable
@@ -173,12 +186,15 @@ internal fun DayModeContent(
     sessions: List<SessionRecord>,
     plan: TrainingPlan?,
     modifier: Modifier = Modifier,
+    suppressedFatigue: Set<String> = emptySet(),
     onEdit: (ExerciseRecord) -> Unit,
     onDelete: (String) -> Unit,
     onOpenAction: (String) -> Unit,
     onReorderManual: (String, Int) -> Unit,
     onCompletePlan: (String) -> Unit,
+    onCompletePlanWithEdit: (PlannedExercise) -> Unit = {},
     onCancelComplete: (String) -> Unit,
+    onSetPlanDayOverride: (String, Int?) -> Unit = { _, _ -> },
     onOpenPlan: () -> Unit = {},
 ) {
     Column(modifier) {
@@ -207,9 +223,15 @@ internal fun DayModeContent(
                 date = date,
                 sessions = sessions,
                 plan = plan,
+                suppressedFatigue = suppressedFatigue,
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 onComplete = onCompletePlan,
+                onCompleteWithEdit = onCompletePlanWithEdit,
                 onCancelComplete = onCancelComplete,
+                onEdit = onEdit,
+                onDelete = onDelete,
+                onOpenAction = onOpenAction,
+                onSetPlanDayOverride = { target -> onSetPlanDayOverride(date.toString(), target) },
                 onOpenPlan = onOpenPlan,
             )
         }
@@ -221,41 +243,139 @@ private fun PlannedDayContent(
     date: LocalDate,
     sessions: List<SessionRecord>,
     plan: TrainingPlan?,
+    suppressedFatigue: Set<String>,
     modifier: Modifier = Modifier,
     onComplete: (String) -> Unit,
+    onCompleteWithEdit: (PlannedExercise) -> Unit,
     onCancelComplete: (String) -> Unit,
+    onEdit: (ExerciseRecord) -> Unit,
+    onDelete: (String) -> Unit,
+    onOpenAction: (String) -> Unit,
+    onSetPlanDayOverride: (Int?) -> Unit,
     onOpenPlan: () -> Unit = {},
 ) {
-    val day = plan?.days?.firstOrNull { it.weekday == planDayIndex(date) }
-    val completed = completedPlanExerciseIds(sessions.firstOrNull { it.date == date.toString() })
+    val dateKey = date.toString()
+    val daySession = sessions.firstOrNull { it.date == dateKey }
+    val defaultWeekday = planDayIndex(date)
+    val effectiveWeekday = effectivePlanWeekday(plan, date)
+    val isOverridden = effectiveWeekday != defaultWeekday
+    val day = effectivePlanDay(plan, date)
+    val completed = completedPlanExerciseIds(daySession)
+    val linkedRecordsByPlanId = daySession?.exercises
+        ?.mapNotNull { record -> record.plannedExerciseId?.let { it to record } }
+        ?.toMap()
+        .orEmpty()
     val pendingExercises = day?.exercises?.filterNot { it.id in completed }.orEmpty()
     val completedExercises = day?.exercises?.filter { it.id in completed }.orEmpty()
+    val extraExercises = unplannedExercisesForDay(daySession, day)
+    val allActions = remember(sessions) { buildActions(sessions) }
+    val hasOtherConfiguredDays = remember(plan, effectiveWeekday) {
+        plan?.days?.any { it.weekday != effectiveWeekday && it.exercises.isNotEmpty() } == true
+    }
     var completedExpanded by remember(date) { mutableStateOf(false) }
+    var overrideRestDay by remember(date, effectiveWeekday) { mutableStateOf(false) }
+    var showOverrideDialog by remember(date) { mutableStateOf(false) }
+
     if (day == null || (day.exercises.isEmpty() && !day.restDay)) {
-        GymEmptyState(
-            icon = Icons.Rounded.CalendarMonth,
-            title = "这一天还没有训练计划",
-            subtitle = "在训练计划页安排好每周动作后，即可按计划一键打卡",
-            actionLabel = "去编辑训练计划",
-            onAction = onOpenPlan,
-            modifier = modifier,
-        )
+        if (extraExercises.isEmpty()) {
+            Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+                GymEmptyState(
+                    icon = Icons.Rounded.CalendarMonth,
+                    title = "这一天还没有训练计划",
+                    subtitle = "在训练计划页安排好每周动作后，即可按计划一键打卡",
+                    actionLabel = "去编辑训练计划",
+                    onAction = onOpenPlan,
+                    modifier = Modifier.weight(1f),
+                )
+                if (hasOtherConfiguredDays) {
+                    TextButton(
+                        onClick = { showOverrideDialog = true },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        Text("套用其他天计划")
+                    }
+                }
+            }
+        } else {
+            LazyColumn(modifier = modifier) {
+                item(key = "no-plan-banner") {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = gymCardColors(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text("这一天还没有训练计划", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "以下是当天已记录的计划外动作",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                if (hasOtherConfiguredDays) {
+                                    TextButton(onClick = { showOverrideDialog = true }) { Text("套用其他天计划") }
+                                }
+                                TextButton(onClick = onOpenPlan) { Text("去编辑训练计划") }
+                            }
+                        }
+                    }
+                }
+                item(key = "extra-header") {
+                    ExtraExercisesHeader(extraExercises.size)
+                }
+                itemsIndexed(extraExercises, key = { index, ex -> "extra-${ex.id}#$index" }) { _, ex ->
+                    ActionItemCard(
+                        exercise = ex,
+                        onEdit = { onEdit(ex) },
+                        onDelete = { onDelete(ex.id) },
+                        onOpenAction = { onOpenAction(ex.name) },
+                    )
+                }
+            }
+        }
+        if (showOverrideDialog && plan != null) {
+            PlanDayOverrideDialog(
+                defaultWeekday = defaultWeekday,
+                currentWeekday = effectiveWeekday,
+                days = plan.days,
+                onDismiss = { showOverrideDialog = false },
+                onSelect = { target ->
+                    onSetPlanDayOverride(target)
+                    showOverrideDialog = false
+                },
+            )
+        }
         return
     }
+
+    val restDayActive = day.restDay && !overrideRestDay && completedExercises.isEmpty()
+    val themePart = day.title.takeIf { it.isNotBlank() }?.let { "，$it" }.orEmpty()
     Column(modifier = modifier) {
         val totalPlanned = day.exercises.size
         val completedCount = completedExercises.size
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                if (day.restDay) "${planWeekdayLabel(day.weekday)}（休息日）" else "${planWeekdayLabel(day.weekday)}（计划动作）",
-                color = MaterialTheme.colorScheme.outline,
+                when {
+                    isOverridden && restDayActive -> "临时套用${planWeekdayLabel(day.weekday)}$themePart（休息日）"
+                    isOverridden -> "临时套用${planWeekdayLabel(day.weekday)}$themePart"
+                    restDayActive -> "${planWeekdayLabel(day.weekday)}$themePart（休息日）"
+                    day.restDay -> "${planWeekdayLabel(day.weekday)}$themePart（休息日 / 临时开练）"
+                    else -> "${planWeekdayLabel(day.weekday)}$themePart（计划动作）"
+                },
+                color = if (isOverridden) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                 fontSize = 13.sp,
+                modifier = Modifier.weight(1f),
             )
-            if (!day.restDay && totalPlanned > 0) {
+            if (plan != null) {
+                TextButton(onClick = { showOverrideDialog = true }) {
+                    Text(if (isOverridden) "切换 / 恢复" else "切换计划日", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            if (!restDayActive && totalPlanned > 0) {
                 Text(
                     "已完成 $completedCount / $totalPlanned",
                     style = MaterialTheme.typography.labelSmall,
@@ -264,7 +384,7 @@ private fun PlannedDayContent(
                 )
             }
         }
-        if (!day.restDay && totalPlanned > 0) {
+        if (!restDayActive && totalPlanned > 0) {
             val progress by animateFloatAsState(
                 targetValue = planProgressFraction(totalPlanned, completedCount),
                 animationSpec = tween(260),
@@ -284,55 +404,122 @@ private fun PlannedDayContent(
             )
         }
         LazyColumn(modifier = Modifier.weight(1f)) {
-            itemsIndexed(pendingExercises, key = { index, exercise -> "pending-${exercise.id}#$index" }) { _, exercise ->
-                PlannedExerciseCard(
-                    exercise = exercise,
-                    completed = false,
-                    onComplete = { onComplete(exercise.id) },
-                    onCancelComplete = { onCancelComplete(exercise.id) },
-                )
-            }
-            if (completedExercises.isNotEmpty()) {
-                item(key = "completed-plan-group") {
+            if (restDayActive) {
+                item(key = "rest-day-card") {
                     Card(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = gymCardColors(),
                     ) {
-                        Column {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { completedExpanded = !completedExpanded }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("已完成动作", fontWeight = FontWeight.SemiBold)
-                                    Text(
-                                        "${completedExercises.size} 个动作已收起",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.outline,
-                                    )
-                                }
                                 Icon(
-                                    if (completedExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = if (completedExpanded) "收起已完成动作" else "展开已完成动作",
+                                    Icons.Rounded.SelfImprovement,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(14.dp).size(28.dp),
                                 )
                             }
-                            AnimatedVisibility(
-                                visible = completedExpanded,
-                                enter = expandVertically(),
-                                exit = shrinkVertically(),
-                            ) {
-                                Column {
-                                    completedExercises.forEach { exercise ->
-                                        PlannedExerciseCard(
-                                            exercise = exercise,
-                                            completed = true,
-                                            onComplete = { onComplete(exercise.id) },
-                                            onCancelComplete = { onCancelComplete(exercise.id) },
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "今天是休息日",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "充分恢复有助于肌肉生长与状态提升，也可以点击下方按钮记录额外训练",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (day.exercises.isNotEmpty()) {
+                                Spacer(Modifier.height(14.dp))
+                                OutlinedButton(
+                                    onClick = { overrideRestDay = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text("按保留的计划临时开练（${day.exercises.size} 个动作）")
+                                }
+                            }
+                            if (hasOtherConfiguredDays) {
+                                TextButton(onClick = { showOverrideDialog = true }) {
+                                    Text("套用其他天计划")
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(pendingExercises, key = { index, exercise -> "pending-${exercise.id}#$index" }) { _, exercise ->
+                    val lastRecord = remember(sessions, exercise.name, dateKey) {
+                        latestExerciseBeforeDate(sessions, exercise.name, dateKey)
+                    }
+                    val fatigueMuscles = remember(allActions, exercise, suppressedFatigue, date) {
+                        plannedExerciseFatigueMuscles(exercise, allActions, suppressedFatigue, date)
+                    }
+                    PlannedExerciseCard(
+                        exercise = exercise,
+                        completed = false,
+                        lastRecord = lastRecord,
+                        fatigueMuscles = fatigueMuscles,
+                        onComplete = { onComplete(exercise.id) },
+                        onCompleteWithEdit = { onCompleteWithEdit(exercise) },
+                        onOpenAction = { onOpenAction(exercise.name) },
+                        onCancelComplete = { onCancelComplete(exercise.id) },
+                    )
+                }
+                if (completedExercises.isNotEmpty()) {
+                    item(key = "completed-plan-group") {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = gymCardColors(),
+                        ) {
+                            Column {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { completedExpanded = !completedExpanded }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("已完成动作", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            "${completedExercises.size} 个动作已收起",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline,
                                         )
+                                    }
+                                    Icon(
+                                        if (completedExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        contentDescription = if (completedExpanded) "收起已完成动作" else "展开已完成动作",
+                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = completedExpanded,
+                                    enter = expandVertically(),
+                                    exit = shrinkVertically(),
+                                ) {
+                                    Column {
+                                        completedExercises.forEach { exercise ->
+                                            val linked = linkedRecordsByPlanId[exercise.id]
+                                            PlannedExerciseCard(
+                                                exercise = exercise,
+                                                completed = true,
+                                                actualRecord = linked,
+                                                onComplete = { onComplete(exercise.id) },
+                                                onEditActual = { linked?.let(onEdit) },
+                                                onOpenAction = { onOpenAction(linked?.name ?: exercise.name) },
+                                                onCancelComplete = { onCancelComplete(exercise.id) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -340,7 +527,116 @@ private fun PlannedDayContent(
                     }
                 }
             }
+            if (extraExercises.isNotEmpty()) {
+                item(key = "extra-exercises-header") {
+                    ExtraExercisesHeader(extraExercises.size)
+                }
+                itemsIndexed(extraExercises, key = { index, ex -> "extra-${ex.id}#$index" }) { _, ex ->
+                    ActionItemCard(
+                        exercise = ex,
+                        onEdit = { onEdit(ex) },
+                        onDelete = { onDelete(ex.id) },
+                        onOpenAction = { onOpenAction(ex.name) },
+                    )
+                }
+            }
         }
+    }
+
+    if (showOverrideDialog && plan != null) {
+        PlanDayOverrideDialog(
+            defaultWeekday = defaultWeekday,
+            currentWeekday = effectiveWeekday,
+            days = plan.days,
+            onDismiss = { showOverrideDialog = false },
+            onSelect = { target ->
+                onSetPlanDayOverride(target)
+                showOverrideDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun PlanDayOverrideDialog(
+    defaultWeekday: Int,
+    currentWeekday: Int,
+    days: List<TrainingPlanDay>,
+    onDismiss: () -> Unit,
+    onSelect: (Int?) -> Unit,
+) {
+    var selected by remember(currentWeekday) { mutableStateOf(currentWeekday) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("切换当天使用的计划") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "仅临时套用于当前选中日期，不会改动你的每周计划模板。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                (1..7).forEach { weekday ->
+                    val targetDay = days.firstOrNull { it.weekday == weekday } ?: TrainingPlanDay(weekday)
+                    val isDefault = weekday == defaultWeekday
+                    val themeOrMuscles = targetDay.title.ifBlank { planDayMuscleSummary(targetDay, maxCount = 2) }
+                    val statusText = when {
+                        targetDay.restDay -> "休息日"
+                        targetDay.exercises.isEmpty() -> "0 个动作"
+                        themeOrMuscles.isNotBlank() -> "${targetDay.exercises.size} 个动作，${themeOrMuscles}"
+                        else -> "${targetDay.exercises.size} 个动作"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selected = weekday }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = selected == weekday, onClick = { selected = weekday })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (isDefault) "${planWeekdayLabel(weekday)}（当天默认）" else planWeekdayLabel(weekday),
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(statusText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(if (selected == defaultWeekday) null else selected) }) {
+                Text("确认切换")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (currentWeekday != defaultWeekday) {
+                    TextButton(onClick = { onSelect(null) }) { Text("恢复默认") }
+                }
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
+        },
+    )
+}
+
+@Composable
+private fun ExtraExercisesHeader(count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "计划外记录（$count）",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -348,41 +644,108 @@ private fun PlannedDayContent(
 private fun PlannedExerciseCard(
     exercise: PlannedExercise,
     completed: Boolean,
+    actualRecord: ExerciseRecord? = null,
+    lastRecord: ExerciseRecord? = null,
+    fatigueMuscles: List<String> = emptyList(),
     onComplete: () -> Unit,
+    onCompleteWithEdit: () -> Unit = {},
+    onEditActual: () -> Unit = {},
+    onOpenAction: () -> Unit = {},
     onCancelComplete: () -> Unit,
 ) {
+    var showMenu by remember(exercise.id, completed) { mutableStateOf(false) }
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .clickable(enabled = !completed || actualRecord != null) {
+                if (completed) onEditActual() else onCompleteWithEdit()
+            },
         shape = RoundedCornerShape(16.dp),
         colors = gymCardColors(),
     ) {
         if (completed) {
+            val actualSummary = actualRecord?.let { exerciseLine(it) }.orEmpty().ifBlank { exerciseLine(exercise) }
+            val adjusted = actualRecord != null && !matchesPlannedExerciseValues(exercise, actualRecord)
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("✓", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text(exercise.name, modifier = Modifier.weight(1f).padding(start = 8.dp), color = MaterialTheme.colorScheme.outline)
+                Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            actualRecord?.name ?: exercise.name,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (adjusted) {
+                            Text(
+                                "已微调",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                    if (actualSummary.isNotBlank()) {
+                        Text(
+                            actualSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Text("已完成", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
                 TextButton(onClick = onCancelComplete) { Text("取消完成") }
             }
         } else {
+            val lastSummary = lastRecord?.let { exerciseLine(it) }.orEmpty()
             Row(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 8.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(exercise.name, fontWeight = FontWeight.SemiBold)
                     Text(
                         exerciseLine(exercise),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (lastSummary.isNotBlank()) {
+                        Text(
+                            "上次：$lastSummary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (fatigueMuscles.isNotEmpty()) {
+                        Text(
+                            "疲劳提醒：${fatigueMuscles.joinToString("、")}近 3 天内已训练",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                     exercise.note.takeIf { it.isNotBlank() }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
+                    Text(
+                        "点击卡片可微调数值后记录",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                    )
                 }
+                Spacer(Modifier.width(4.dp))
                 Button(onClick = onComplete) { Text("完成并记录") }
+                Box {
+                    IconButton(onClick = { showMenu = true }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "计划动作操作")
+                    }
+                    DropdownMenu(showMenu, { showMenu = false }) {
+                        DropdownMenuItem(text = { Text("微调后记录") }, onClick = { showMenu = false; onCompleteWithEdit() })
+                        DropdownMenuItem(text = { Text("在动作库中查看") }, onClick = { showMenu = false; onOpenAction() })
+                    }
+                }
             }
         }
     }

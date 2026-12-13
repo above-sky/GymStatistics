@@ -124,6 +124,7 @@ fun GymApp(viewModel: GymViewModel) {
     var showAdd by remember { mutableStateOf(false) }
     var editingExerciseId by remember { mutableStateOf<String?>(null) }
     var prefillExercise by remember { mutableStateOf<ExerciseRecord?>(null) }
+    var completingPlannedExercise by remember { mutableStateOf<com.gymstatistics.data.PlannedExercise?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var dragDirection by remember { mutableStateOf(0) }
@@ -141,6 +142,7 @@ fun GymApp(viewModel: GymViewModel) {
     val openRecord = {
         editingExerciseId = null
         prefillExercise = null
+        completingPlannedExercise = null
         showAdd = true
     }
     SideEffect { WorkoutOverlay.recordDate = selectedDate }
@@ -318,15 +320,18 @@ fun GymApp(viewModel: GymViewModel) {
                                                 date = selectedDate.plusDays(dragDirection.toLong()),
                                                 sessions = workoutData.sessions,
                                                 plan = workoutData.trainingPlan,
+                                                suppressedFatigue = workoutData.suppressedFatigue,
                                                 modifier = Modifier
                                                     .fillMaxSize()
                                                     .graphicsLayer { translationX = contentOffset + pageWidth * dragDirection },
-                                                onEdit = { ex -> editingExerciseId = ex.id; prefillExercise = ex; showAdd = true },
+                                                onEdit = { ex -> editingExerciseId = ex.id; prefillExercise = ex; completingPlannedExercise = null; showAdd = true },
                                                 onDelete = { confirmDeleteId = it },
                                                 onOpenAction = { name -> navigation = navigation.selectHistoryAction(name) },
                                                 onReorderManual = { id, direction -> viewModel.reorderExercises(selectedDate.plusDays(dragDirection.toLong()).toString(), id, direction) },
                                                 onCompletePlan = { id -> viewModel.completePlannedExercise(selectedDate.plusDays(dragDirection.toLong()).toString(), id) },
+                                                onCompletePlanWithEdit = { planned -> editingExerciseId = null; prefillExercise = null; completingPlannedExercise = planned; showAdd = true },
                                                 onCancelComplete = { id -> viewModel.cancelPlannedExercise(selectedDate.plusDays(dragDirection.toLong()).toString(), id) },
+                                                onSetPlanDayOverride = viewModel::setPlanDayOverride,
                                                 onOpenPlan = { navigation = navigation.selectTab(MainTab.PLAN) },
                                             )
                                         }
@@ -336,15 +341,18 @@ fun GymApp(viewModel: GymViewModel) {
                                             date = selectedDate,
                                             sessions = workoutData.sessions,
                                             plan = workoutData.trainingPlan,
+                                            suppressedFatigue = workoutData.suppressedFatigue,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .graphicsLayer { translationX = contentOffset },
-                                            onEdit = { ex -> editingExerciseId = ex.id; prefillExercise = ex; showAdd = true },
+                                            onEdit = { ex -> editingExerciseId = ex.id; prefillExercise = ex; completingPlannedExercise = null; showAdd = true },
                                             onDelete = { confirmDeleteId = it },
                                             onOpenAction = { name -> navigation = navigation.selectHistoryAction(name) },
                                             onReorderManual = { id, direction -> viewModel.reorderExercises(dateKey, id, direction) },
                                             onCompletePlan = { id -> viewModel.completePlannedExercise(dateKey, id) },
+                                            onCompletePlanWithEdit = { planned -> editingExerciseId = null; prefillExercise = null; completingPlannedExercise = planned; showAdd = true },
                                             onCancelComplete = { id -> viewModel.cancelPlannedExercise(dateKey, id) },
+                                            onSetPlanDayOverride = viewModel::setPlanDayOverride,
                                             onOpenPlan = { navigation = navigation.selectTab(MainTab.PLAN) },
                                         )
                                     }
@@ -380,7 +388,8 @@ fun GymApp(viewModel: GymViewModel) {
                                 defaultDate = selectedDate,
                                 initial = prefillExercise,
                                 editingExerciseId = editingExerciseId,
-                                onDismiss = { showAdd = false; editingExerciseId = null; prefillExercise = null },
+                                completingPlannedExercise = completingPlannedExercise,
+                                onDismiss = { showAdd = false; editingExerciseId = null; prefillExercise = null; completingPlannedExercise = null },
                             )
                         }
                         if (confirmDeleteId != null) {

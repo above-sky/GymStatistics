@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import com.gymstatistics.data.WorkoutMode
 import com.gymstatistics.ui.GymDesignTheme
 import com.gymstatistics.ui.WorkoutEntryDialog
 import java.time.LocalDate
@@ -19,6 +20,7 @@ class WorkoutRecordActivity : ComponentActivity() {
                     model,
                     date,
                     showDateShortcut = true,
+                    showPlannedQuickBar = model.workoutMode == WorkoutMode.PLAN,
                     onSaved = { name -> Toast.makeText(applicationContext, "已记录 $name", Toast.LENGTH_SHORT).show() },
                     onDismiss = { finishAndRemoveTask() },
                 )
