@@ -67,15 +67,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
 import com.gymstatistics.GymViewModel
+import com.gymstatistics.WorkoutOverlay
 import com.gymstatistics.data.AppJson
 import com.gymstatistics.data.ExerciseRecord
 import com.gymstatistics.data.MuscleSelection
 import com.gymstatistics.data.PlannedExercise
 import com.gymstatistics.data.SessionRecord
+import com.gymstatistics.data.WorkoutMode
 import com.gymstatistics.data.buildActions
 import com.gymstatistics.data.completedPlanExerciseIds
 import com.gymstatistics.data.effectivePlanDay
 import com.gymstatistics.data.exerciseRecordForPlan
+import com.gymstatistics.data.isCompletingLastPlannedExercise
 import com.gymstatistics.data.latestExerciseForName
 import kotlinx.serialization.builtins.ListSerializer
 import org.json.JSONObject
@@ -123,6 +126,24 @@ private class ExerciseDraft(initial: ExerciseRecord? = null, defaultUnit: String
 }
 
 @Composable
+internal fun ExitTrainingConfirmDialog(
+    onConfirmExit: () -> Unit,
+    onContinueTraining: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onContinueTraining,
+        title = { Text("已完成今日全部计划") },
+        text = { Text("当前日期的全部计划动作已完成，是否退出训练模式并关闭悬浮窗？") },
+        confirmButton = {
+            TextButton(onClick = onConfirmExit) { Text("退出训练") }
+        },
+        dismissButton = {
+            TextButton(onClick = onContinueTraining) { Text("继续训练") }
+        },
+    )
+}
+
+@Composable
 internal fun WorkoutEntryDialog(
     viewModel: GymViewModel,
     defaultDate: LocalDate,
@@ -132,6 +153,7 @@ internal fun WorkoutEntryDialog(
     showDateShortcut: Boolean = false,
     showPlannedQuickBar: Boolean = false,
     onSaved: (String) -> Unit = {},
+    onLastPlanCompleted: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val workoutData = viewModel.workoutData
@@ -163,9 +185,13 @@ internal fun WorkoutEntryDialog(
             else -> false
         }
     }
-    fun finishSaved(exercise: ExerciseRecord) {
+    fun finishSaved(exercise: ExerciseRecord, completedLastPlan: Boolean = false) {
         onSaved(exercise.name)
-        onDismiss()
+        if (completedLastPlan && viewModel.workoutMode == WorkoutMode.PLAN && WorkoutOverlay.isTraining && onLastPlanCompleted != null) {
+            onLastPlanCompleted()
+        } else {
+            onDismiss()
+        }
     }
     val association = pendingAssociation
     if (association != null) {
@@ -175,8 +201,15 @@ internal fun WorkoutEntryDialog(
             text = { Text("检测到同名的计划动作，是否将本次手动记录关联到计划？") },
             confirmButton = {
                 TextButton(onClick = {
+                    val daySession = workoutData.sessions.firstOrNull { it.date == recordDate.toString() }
+                    val isLast = isCompletingLastPlannedExercise(
+                        plan = workoutData.trainingPlan,
+                        sessionBefore = daySession,
+                        date = recordDate,
+                        justCompletedPlanId = association.second,
+                    )
                     viewModel.associateExerciseWithPlan(recordDate.toString(), association.first.id, association.second)
-                    finishSaved(association.first)
+                    finishSaved(association.first, completedLastPlan = isLast)
                 }) { Text("关联") }
             },
             dismissButton = { TextButton(onClick = { finishSaved(association.first) }) { Text("暂不关联") } },
@@ -199,8 +232,16 @@ internal fun WorkoutEntryDialog(
         },
         onQuickCompletePlanned = { planned ->
             if (!saving) {
-                viewModel.completePlannedExercise(recordDate.toString(), planned.id)
-                finishSaved(exerciseRecordForPlan(planned, planned.id))
+                val dateKey = recordDate.toString()
+                val daySession = workoutData.sessions.firstOrNull { it.date == dateKey }
+                val isLast = isCompletingLastPlannedExercise(
+                    plan = workoutData.trainingPlan,
+                    sessionBefore = daySession,
+                    date = recordDate,
+                    justCompletedPlanId = planned.id,
+                )
+                viewModel.completePlannedExercise(dateKey, planned.id)
+                finishSaved(exerciseRecordForPlan(planned, planned.id), completedLastPlan = isLast)
             }
         },
         sessions = workoutData.sessions,
@@ -214,6 +255,13 @@ internal fun WorkoutEntryDialog(
                 onDismiss()
             } else if (selectedPlanned != null && !saving) {
                 val targetPlan = selectedPlanned!!
+                val daySession = workoutData.sessions.firstOrNull { it.date == date }
+                val isLast = isCompletingLastPlannedExercise(
+                    plan = workoutData.trainingPlan,
+                    sessionBefore = daySession,
+                    date = recordDate,
+                    justCompletedPlanId = targetPlan.id,
+                )
                 saving = true
                 saveError = null
                 viewModel.completePlannedExerciseWithRecord(
@@ -224,7 +272,7 @@ internal fun WorkoutEntryDialog(
                 ) { error ->
                     saving = false
                     if (error != null) saveError = error.message ?: "保存失败，请重试"
-                    else finishSaved(exercise)
+                    else finishSaved(exercise, completedLastPlan = isLast)
                 }
             } else if (!saving) {
                 val planDay = effectivePlanDay(workoutData.trainingPlan, recordDate)

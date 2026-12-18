@@ -359,11 +359,11 @@ test("AI food analysis supports 7 provider presets and model list detection", ()
   assert.match(foodUiSource, /onFetchModels = viewModel::fetchAiModels/);
 });
 
-test("release metadata is 1.6.7 with the requested APK name", () => {
+test("release metadata is 1.6.8 with the requested APK name", () => {
   const buildSource = source("app/build.gradle.kts");
-  assert.match(buildSource, /versionCode = 94/);
-  assert.match(buildSource, /versionName = "1\.6\.7"/);
+  assert.match(buildSource, /versionCode = 95/);
+  assert.match(buildSource, /versionName = "1\.6\.8"/);
   assert.match(buildSource, /register\("copyReleaseApkWithVersion"\)/);
   assert.match(buildSource, /source\.copyTo\(target, overwrite = true\)/);
-  assert.match(readmeSource, /GymStatistics 1\.6\.7\.apk/);
+  assert.match(readmeSource, /GymStatistics 1\.6\.8\.apk/);
 });

@@ -92,6 +92,7 @@ import com.gymstatistics.GymViewModel
 import com.gymstatistics.WorkoutOverlay
 import com.gymstatistics.data.ExerciseRecord
 import com.gymstatistics.data.WorkoutMode
+import com.gymstatistics.data.isCompletingLastPlannedExercise
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -126,6 +127,7 @@ fun GymApp(viewModel: GymViewModel) {
     var prefillExercise by remember { mutableStateOf<ExerciseRecord?>(null) }
     var completingPlannedExercise by remember { mutableStateOf<com.gymstatistics.data.PlannedExercise?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var showExitTrainingConfirm by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var dragDirection by remember { mutableStateOf(0) }
     var lastDragDirection by remember { mutableStateOf(0) }
@@ -144,6 +146,22 @@ fun GymApp(viewModel: GymViewModel) {
         prefillExercise = null
         completingPlannedExercise = null
         showAdd = true
+    }
+    fun handleLastPlanCompleted() {
+        if (workoutMode != WorkoutMode.PLAN || !WorkoutOverlay.isTraining) return
+        if (viewModel.confirmExitTrainingOnPlanComplete) {
+            showExitTrainingConfirm = true
+        } else {
+            WorkoutOverlay.stop(context)
+            viewModel.showMessage("已完成当天全部计划，已退出训练模式")
+        }
+    }
+    fun completePlanOnDate(targetDate: LocalDate, plannedId: String) {
+        val targetDateKey = targetDate.toString()
+        val daySession = workoutData.sessions.firstOrNull { it.date == targetDateKey }
+        val isLast = isCompletingLastPlannedExercise(workoutData.trainingPlan, daySession, targetDate, plannedId)
+        viewModel.completePlannedExercise(targetDateKey, plannedId)
+        if (isLast) handleLastPlanCompleted()
     }
     SideEffect { WorkoutOverlay.recordDate = selectedDate }
 
@@ -328,7 +346,7 @@ fun GymApp(viewModel: GymViewModel) {
                                                 onDelete = { confirmDeleteId = it },
                                                 onOpenAction = { name -> navigation = navigation.selectHistoryAction(name) },
                                                 onReorderManual = { id, direction -> viewModel.reorderExercises(selectedDate.plusDays(dragDirection.toLong()).toString(), id, direction) },
-                                                onCompletePlan = { id -> viewModel.completePlannedExercise(selectedDate.plusDays(dragDirection.toLong()).toString(), id) },
+                                                onCompletePlan = { id -> completePlanOnDate(selectedDate.plusDays(dragDirection.toLong()), id) },
                                                 onCompletePlanWithEdit = { planned -> editingExerciseId = null; prefillExercise = null; completingPlannedExercise = planned; showAdd = true },
                                                 onCancelComplete = { id -> viewModel.cancelPlannedExercise(selectedDate.plusDays(dragDirection.toLong()).toString(), id) },
                                                 onSetPlanDayOverride = viewModel::setPlanDayOverride,
@@ -349,7 +367,7 @@ fun GymApp(viewModel: GymViewModel) {
                                             onDelete = { confirmDeleteId = it },
                                             onOpenAction = { name -> navigation = navigation.selectHistoryAction(name) },
                                             onReorderManual = { id, direction -> viewModel.reorderExercises(dateKey, id, direction) },
-                                            onCompletePlan = { id -> viewModel.completePlannedExercise(dateKey, id) },
+                                            onCompletePlan = { id -> completePlanOnDate(selectedDate, id) },
                                             onCompletePlanWithEdit = { planned -> editingExerciseId = null; prefillExercise = null; completingPlannedExercise = planned; showAdd = true },
                                             onCancelComplete = { id -> viewModel.cancelPlannedExercise(dateKey, id) },
                                             onSetPlanDayOverride = viewModel::setPlanDayOverride,
@@ -389,7 +407,24 @@ fun GymApp(viewModel: GymViewModel) {
                                 initial = prefillExercise,
                                 editingExerciseId = editingExerciseId,
                                 completingPlannedExercise = completingPlannedExercise,
+                                onLastPlanCompleted = {
+                                    showAdd = false
+                                    editingExerciseId = null
+                                    prefillExercise = null
+                                    completingPlannedExercise = null
+                                    handleLastPlanCompleted()
+                                },
                                 onDismiss = { showAdd = false; editingExerciseId = null; prefillExercise = null; completingPlannedExercise = null },
+                            )
+                        }
+                        if (showExitTrainingConfirm) {
+                            ExitTrainingConfirmDialog(
+                                onConfirmExit = {
+                                    showExitTrainingConfirm = false
+                                    WorkoutOverlay.stop(context)
+                                    viewModel.showMessage("已退出训练模式")
+                                },
+                                onContinueTraining = { showExitTrainingConfirm = false },
                             )
                         }
                         if (confirmDeleteId != null) {

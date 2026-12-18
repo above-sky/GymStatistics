@@ -216,8 +216,23 @@ test("plan mode supports per-date override, overlay quick bar, day themes, last 
   assert.match(trainingPlanUiFile, /设置主题/);
 });
 
+test("completing last planned exercise in plan mode exits or prompts to exit training mode", () => {
+  assert.match(planSource, /fun isCompletingLastPlannedExercise\(/);
+  assert.match(workoutPrefsSource, /DEFAULT_CONFIRM_EXIT_TRAINING_ON_PLAN_COMPLETE = true/);
+  assert.match(workoutPrefsSource, /fun getConfirmExitTrainingOnPlanComplete\(\): Boolean/);
+  assert.match(viewModelSource, /val confirmExitTrainingOnPlanComplete: Boolean/);
+  assert.match(viewModelSource, /fun setConfirmExitTrainingOnPlanComplete\(confirm: Boolean\)/);
+  assert.match(workoutEntryDialogsFile, /internal fun ExitTrainingConfirmDialog\(/);
+  assert.match(workoutEntryDialogsFile, /onLastPlanCompleted/);
+  assert.match(gymAppFile, /ExitTrainingConfirmDialog\(/);
+  assert.match(gymAppFile, /handleLastPlanCompleted\(\)/);
+  assert.match(workoutRecordActivitySource, /ExitTrainingConfirmDialog\(/);
+  assert.match(workoutRecordActivitySource, /onLastPlanCompleted = \{/);
+  assert.match(gymAppSource, /计划完成后退出前询问/);
+});
+
 test("release metadata and README are bumped for the current release", () => {
-  assert.match(buildSource, /versionCode = 94/);
-  assert.match(buildSource, /versionName = "1\.6\.7"/);
-  assert.match(readmeSource, /GymStatistics 1\.6\.7\.apk/);
+  assert.match(buildSource, /versionCode = 95/);
+  assert.match(buildSource, /versionName = "1\.6\.8"/);
+  assert.match(readmeSource, /GymStatistics 1\.6\.8\.apk/);
 });

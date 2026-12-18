@@ -30,4 +30,12 @@ class WorkoutPreferencesTest {
         assertEquals("kg", serializeWorkoutUnit(" kg "))
         assertEquals("", serializeWorkoutUnit("   "))
     }
+
+    @Test
+    fun parsesConfirmExitTrainingPreferenceWithTrueDefault() {
+        assertEquals(true, DEFAULT_CONFIRM_EXIT_TRAINING_ON_PLAN_COMPLETE)
+        assertEquals(true, parseConfirmExitTraining(stored = false, hasStoredValue = false))
+        assertEquals(true, parseConfirmExitTraining(stored = true, hasStoredValue = true))
+        assertEquals(false, parseConfirmExitTraining(stored = false, hasStoredValue = true))
+    }
 }

@@ -140,6 +140,9 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
     private val workoutModeState = mutableStateOf(workoutPrefs.getWorkoutMode())
     val workoutMode: WorkoutMode
         get() = workoutModeState.value
+    private val confirmExitTrainingState = mutableStateOf(workoutPrefs.getConfirmExitTrainingOnPlanComplete())
+    val confirmExitTrainingOnPlanComplete: Boolean
+        get() = confirmExitTrainingState.value
     var lastWorkoutUnit by mutableStateOf(workoutPrefs.getLastUnit())
         private set
     var syncState by mutableStateOf(SyncUiState())
@@ -201,6 +204,11 @@ class GymViewModel(app: Application) : AndroidViewModel(app) {
     fun setWorkoutMode(mode: WorkoutMode) {
         workoutModeState.value = mode
         workoutPrefs.setWorkoutMode(mode)
+    }
+
+    fun setConfirmExitTrainingOnPlanComplete(confirm: Boolean) {
+        confirmExitTrainingState.value = confirm
+        workoutPrefs.setConfirmExitTrainingOnPlanComplete(confirm)
     }
 
     /** Add a session by date, merging exercises into an existing same-date session. */

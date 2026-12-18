@@ -370,4 +370,43 @@ class TrainingPlanTest {
             plannedExerciseFatigueMuscles(plannedWithoutMuscles, allActions, emptySet(), LocalDate.parse("2026-09-23")).isEmpty(),
         )
     }
+
+    @Test
+    fun detectsCompletingLastPlannedExerciseIncludingOverridesAndPreventsRepeatTrigger() {
+        val date = LocalDate.parse("2026-09-21") // Monday
+        val plan = TrainingPlan(
+            days = (1..7).map { weekday ->
+                when (weekday) {
+                    1 -> TrainingPlanDay(
+                        weekday = 1,
+                        exercises = listOf(
+                            PlannedExercise(id = "p1", name = "卧推"),
+                            PlannedExercise(id = "p2", name = "飞鸟"),
+                        ),
+                    )
+                    3 -> TrainingPlanDay(
+                        weekday = 3,
+                        exercises = listOf(PlannedExercise(id = "wed-1", name = "深蹲")),
+                    )
+                    else -> TrainingPlanDay(weekday = weekday)
+                }
+            },
+        )
+
+        val emptySession = SessionRecord(id = "s1", date = "2026-09-21", exercises = emptyList())
+        assertFalse(isCompletingLastPlannedExercise(plan, emptySession, date, "p1"))
+        assertFalse(isCompletingLastPlannedExercise(plan, emptySession, date, "unknown"))
+
+        val afterFirst = emptySession.copy(exercises = listOf(ExerciseRecord("卧推", plannedExerciseId = "p1")))
+        assertTrue(isCompletingLastPlannedExercise(plan, afterFirst, date, "p2"))
+
+        val alreadyAllDone = afterFirst.copy(
+            exercises = afterFirst.exercises + ExerciseRecord("飞鸟", plannedExerciseId = "p2"),
+        )
+        assertFalse(isCompletingLastPlannedExercise(plan, alreadyAllDone, date, "p2"))
+
+        val overriddenPlan = setPlanDayOverride(plan, date, targetWeekday = 3)
+        assertTrue(isCompletingLastPlannedExercise(overriddenPlan, emptySession, date, "wed-1"))
+        assertFalse(isCompletingLastPlannedExercise(null, emptySession, date, "p1"))
+    }
 }

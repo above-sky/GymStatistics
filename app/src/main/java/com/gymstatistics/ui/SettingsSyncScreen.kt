@@ -3,6 +3,7 @@ package com.gymstatistics.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -151,6 +153,39 @@ internal fun SettingsPage(
                 onSelected = onWorkoutModeChange,
                 horizontalPadding = 0.dp,
             )
+            Spacer(Modifier.height(10.dp))
+            val confirmExitOnPlanComplete = viewModel.confirmExitTrainingOnPlanComplete
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { viewModel.setConfirmExitTrainingOnPlanComplete(!confirmExitOnPlanComplete) },
+                shape = RoundedCornerShape(16.dp),
+                colors = gymCardColors(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("计划完成后退出前询问", fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (confirmExitOnPlanComplete) {
+                                "计划模式下完成当天最后一个动作后，先弹窗询问是否退出训练模式"
+                            } else {
+                                "计划模式下完成当天最后一个动作后，直接退出训练模式"
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Switch(
+                        checked = confirmExitOnPlanComplete,
+                        onCheckedChange = viewModel::setConfirmExitTrainingOnPlanComplete,
+                    )
+                }
+            }
             Spacer(Modifier.height(24.dp))
             Text("AI 食物分析", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))

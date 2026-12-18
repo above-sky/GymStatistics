@@ -271,3 +271,23 @@ fun plannedExerciseFatigueMuscles(
     )
     return fatigueWarningsFor(probe, allActions, date).map { it.muscle.name }
 }
+
+/**
+ * True when completing [justCompletedPlanId] transitions [date]'s effective plan day
+ * from having pending exercises to having all planned exercises completed.
+ */
+fun isCompletingLastPlannedExercise(
+    plan: TrainingPlan?,
+    sessionBefore: SessionRecord?,
+    date: LocalDate,
+    justCompletedPlanId: String,
+): Boolean {
+    if (justCompletedPlanId.isBlank()) return false
+    val day = effectivePlanDay(plan, date) ?: return false
+    if (day.exercises.isEmpty()) return false
+    val planIds = day.exercises.map { it.id }.toSet()
+    if (justCompletedPlanId !in planIds) return false
+    val completedBefore = completedPlanExerciseIds(sessionBefore).intersect(planIds)
+    if (completedBefore.size == planIds.size) return false
+    return (completedBefore + justCompletedPlanId).size == planIds.size
+}
