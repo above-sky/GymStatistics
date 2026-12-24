@@ -232,7 +232,7 @@ test("completing last planned exercise in plan mode exits or prompts to exit tra
 });
 
 test("release metadata and README are bumped for the current release", () => {
-  assert.match(buildSource, /versionCode = 95/);
-  assert.match(buildSource, /versionName = "1\.6\.8"/);
-  assert.match(readmeSource, /GymStatistics 1\.6\.8\.apk/);
+  assert.match(buildSource, /versionCode = 96/);
+  assert.match(buildSource, /versionName = "1\.6\.9"/);
+  assert.match(readmeSource, /GymStatistics 1\.6\.9\.apk/);
 });

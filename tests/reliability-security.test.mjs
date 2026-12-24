@@ -44,3 +44,16 @@ test("LanSyncServer enforces token auth, size limit, and omits wildcard CORS", (
   assert.match(server, /MAX_IMPORT_BODY_BYTES/);
   assert.match(server, /MessageDigest\.isEqual/);
 });
+
+test("in-app update checker uses HTTPS-only GitHub Releases API and manual trigger in settings", () => {
+  assert.equal(exists("app/src/main/java/com/gymstatistics/data/AppUpdateChecker.kt"), true);
+  const checker = read("app/src/main/java/com/gymstatistics/data/AppUpdateChecker.kt");
+  const settings = read("app/src/main/java/com/gymstatistics/ui/SettingsSyncScreen.kt");
+  assert.match(checker, /https:\/\/api\.github\.com\/repos\/above-sky\/GymStatistics\/releases\/latest/);
+  assert.match(checker, /fun sanitizeHttpsUrl\(/);
+  assert.match(checker, /fun compareVersions\(/);
+  assert.match(checker, /suspend fun checkLatestRelease\(/);
+  assert.match(settings, /Text\("应用与更新"/);
+  assert.match(settings, /Text\("检查更新"/);
+  assert.match(settings, /checkLatestRelease\(/);
+});

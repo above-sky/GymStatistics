@@ -1,5 +1,7 @@
 package com.gymstatistics.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,7 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,11 +55,17 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gymstatistics.BuildConfig
 import com.gymstatistics.GymViewModel
+import com.gymstatistics.data.AppReleaseInfo
 import com.gymstatistics.data.BackupBundle
+import com.gymstatistics.data.GITHUB_RELEASES_PAGE_URL
 import com.gymstatistics.data.ImportMode
+import com.gymstatistics.data.UpdateCheckResult
 import com.gymstatistics.data.WorkoutMode
+import com.gymstatistics.data.checkLatestRelease
 import com.gymstatistics.data.findAiProviderPreset
+import com.gymstatistics.data.formatApkSize
 import com.gymstatistics.data.parseBackupJson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,9 +89,21 @@ internal fun SettingsPage(
     val keyConfigured = foodState.deepSeekKeyConfigured
     var showKeyDialog by remember { mutableStateOf(false) }
     var exportBusy by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var availableRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val localImport = rememberBackupImportController(viewModel)
+    fun openExternalUrl(url: String) {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            viewModel.showMessage("未找到可用的浏览器应用")
+        }
+    }
 
     val exportJsonLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -261,7 +284,154 @@ internal fun SettingsPage(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("局域网同步") }
+            Spacer(Modifier.height(24.dp))
+            Text("应用与更新", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = gymCardColors(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("检查更新", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "当前版本：v${BuildConfig.VERSION_NAME}（构建号 ${BuildConfig.VERSION_CODE}）",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        updateStatusText ?: "仅在你主动点击时从 GitHub 检查最新版本，不在后台自动联网。",
+                        color = if (availableRelease != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.sp,
+                    )
+                    updateError?.let { errorText ->
+                        Text(errorText, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    OutlinedButton(
+                        enabled = !checkingUpdate,
+                        onClick = {
+                            checkingUpdate = true
+                            updateError = null
+                            scope.launch {
+                                val result = checkLatestRelease(currentVersion = BuildConfig.VERSION_NAME)
+                                checkingUpdate = false
+                                result
+                                    .onSuccess { checkResult ->
+                                        when (checkResult) {
+                                            is UpdateCheckResult.UpdateAvailable -> {
+                                                availableRelease = checkResult.release
+                                                updateStatusText = "发现新版本 v${checkResult.release.versionName}，点击下方可查看更新内容与下载"
+                                                showUpdateDialog = true
+                                            }
+                                            is UpdateCheckResult.UpToDate -> {
+                                                availableRelease = null
+                                                updateStatusText = "当前已是最新版本（v${checkResult.currentVersion}）"
+                                                viewModel.showMessage("当前已是最新版本")
+                                            }
+                                        }
+                                    }
+                                    .onFailure { error ->
+                                        val msg = error.message ?: "检查更新失败，请稍后重试"
+                                        updateError = msg
+                                        viewModel.showMessage(msg)
+                                    }
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (checkingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("正在检查更新...")
+                        } else {
+                            Text("检查更新")
+                        }
+                    }
+                    if (availableRelease != null) {
+                        Button(
+                            onClick = { showUpdateDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("查看新版本 v${availableRelease!!.versionName}")
+                        }
+                    } else if (updateError != null) {
+                        TextButton(
+                            onClick = { openExternalUrl(GITHUB_RELEASES_PAGE_URL) },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text("打开 GitHub 发布页")
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    if (showUpdateDialog && availableRelease != null) {
+        val release = availableRelease!!
+        val apkSizeText = formatApkSize(release.apkSizeBytes)
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            title = { Text("发现新版本 v${release.versionName}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "当前版本：v${BuildConfig.VERSION_NAME} -> 最新版本：v${release.versionName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    if (release.apkName != null) {
+                        val sizePart = apkSizeText?.let { "（$it）" }.orEmpty()
+                        Text(
+                            "安装包：${release.apkName}$sizePart",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        release.notes.ifBlank { "请前往发布页查看本次更新的详细变更说明。" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showUpdateDialog = false
+                        openExternalUrl(release.apkDownloadUrl ?: release.htmlUrl)
+                    },
+                ) {
+                    Text(if (release.apkDownloadUrl != null) "下载 APK" else "前往下载")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (release.apkDownloadUrl != null) {
+                        TextButton(
+                            onClick = {
+                                showUpdateDialog = false
+                                openExternalUrl(release.htmlUrl)
+                            },
+                        ) { Text("查看发布页") }
+                    }
+                    TextButton(onClick = { showUpdateDialog = false }) { Text("稍后") }
+                }
+            },
+        )
     }
 
     if (showKeyDialog) {
